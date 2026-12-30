@@ -1,0 +1,139 @@
+name: Husnu APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - name: Proje
+        run: |
+          mkdir -p app/src/main/java/com/husnu app/src/main/assets
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.husnu'
+            compileSdk 34
+            defaultConfig { applicationId 'com.husnu'; minSdk 26; targetSdk 34; versionCode 1; versionName '1' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <queries>
+              <intent><action android:name="android.speech.RecognitionService"/></intent>
+              <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+              <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+            </queries>
+            <application android:label="Hüsnü" android:theme="@android:style/Theme.Black.NoTitleBar">
+              <activity android:name=".Main" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/husnu/Main.java <<'EOF'
+          package com.husnu;
+          import android.app.*; import android.content.*; import android.content.pm.*;
+          import android.os.*; import android.net.Uri; import android.speech.*; import android.speech.tts.*;
+          import android.media.MediaPlayer; import android.webkit.*; import android.hardware.camera2.CameraManager;
+          import java.io.*; import java.nio.file.Files; import java.util.*;
+          public class Main extends Activity {
+            ValueCallback<Uri[]> secim; WebView w; TextToSpeech tts; SpeechRecognizer sr; MediaPlayer mp;
+            void js(String s){ runOnUiThread(() -> w.evaluateJavascript(s, null)); }
+            public void onCreate(Bundle b){
+              super.onCreate(b);
+              w = new WebView(this); setContentView(w);
+              w.getSettings().setJavaScriptEnabled(true); w.getSettings().setDomStorageEnabled(true);
+              w.getSettings().setAllowUniversalAccessFromFileURLs(true);
+              w.addJavascriptInterface(this, "A");
+              w.setWebChromeClient(new WebChromeClient(){
+                public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> c, FileChooserParams p){
+                  secim = c; startActivityForResult(p.createIntent().setType("*/*"), 2); return true; }
+              });
+              w.loadUrl("file:///android_asset/i.html");
+              requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, 1);
+              tts = new TextToSpeech(this, s -> { tts.setLanguage(new Locale("tr","TR")); tts.setPitch(0.55f); tts.setSpeechRate(1.0f); });
+              tts.setOnUtteranceProgressListener(new UtteranceProgressListener(){
+                public void onStart(String i){}
+                public void onError(String i){ js("bitti()"); }
+                public void onDone(String i){ runOnUiThread(() -> cal()); }
+              });
+            }
+            protected void onActivityResult(int q, int r, Intent d){
+              if (q == 2 && secim != null) { secim.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r, d)); secim = null; }
+            }
+            void cal(){
+              try {
+                File f = new File(getCacheDir(), "s.wav");
+                byte[] d = Files.readAllBytes(f.toPath());
+                int hz = (d[24]&255) | (d[25]&255)<<8 | (d[26]&255)<<16;
+                int step = hz / 20 * 2;
+                StringBuilder z = new StringBuilder("[");
+                for (int p = 44; p + step <= d.length; p += step) {
+                  double t = 0;
+                  for (int k = p; k < p + step; k += 2) { short v = (short)((d[k]&255) | d[k+1]<<8); t += (double)v*v; }
+                  z.append((int)Math.min(100, Math.sqrt(t/(step/2))/80)).append(',');
+                }
+                z.append("0]");
+                if (mp != null) mp.release();
+                mp = new MediaPlayer(); mp.setDataSource(f.getPath()); mp.prepare();
+                mp.setOnCompletionListener(m -> js("bitti()"));
+                mp.start(); js("konus(" + z + ")");
+              } catch (Exception e) { js("bitti()"); }
+            }
+            @JavascriptInterface public void soyle(String t, float ton){
+              tts.setPitch(ton);
+              tts.synthesizeToFile(t, new Bundle(), new File(getCacheDir(), "s.wav"), "h");
+            }
+            @JavascriptInterface public void dinle(){ runOnUiThread(() -> {
+              if (mp != null && mp.isPlaying()) mp.pause();
+              if (sr != null) sr.destroy();
+              sr = SpeechRecognizer.createSpeechRecognizer(this);
+              sr.setRecognitionListener(new RecognitionListener(){
+                public void onResults(Bundle r){
+                  ArrayList<String> l = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                  if (l != null && !l.isEmpty()) js("sor(" + org.json.JSONObject.quote(l.get(0)) + ")");
+                }
+                public void onError(int e){ js("yaz('Duyamadım, bir daha bas')"); }
+                public void onReadyForSpeech(Bundle p){ js("yaz('Dinliyorum...')"); }
+                public void onBeginningOfSpeech(){} public void onRmsChanged(float v){} public void onBufferReceived(byte[] x){}
+                public void onEndOfSpeech(){} public void onPartialResults(Bundle p){} public void onEvent(int a, Bundle p){}
+              });
+              sr.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, "free_form")
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR"));
+            }); }
+            void git(Intent i){ try { startActivity(i); } catch (Exception e) { js("yaz('Açamadım')"); } }
+            @JavascriptInterface public void komut(String k, String a){ runOnUiThread(() -> {
+              Locale tr = new Locale("tr","TR");
+              if (k.equals("uygulama")) {
+                PackageManager pm = getPackageManager();
+                for (ResolveInfo r : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0))
+                  if (r.loadLabel(pm).toString().toLowerCase(tr).contains(a.toLowerCase(tr))) { git(pm.getLaunchIntentForPackage(r.activityInfo.packageName)); return; }
+                js("yaz('Öyle uygulama yok')");
+              }
+              else if (k.equals("ara")) git(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(a))));
+              else if (k.equals("whatsapp")) git(new Intent(Intent.ACTION_SEND).setType("text/plain").setPackage("com.whatsapp").putExtra(Intent.EXTRA_TEXT, a));
+              else if (k.equals("internet")) git(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(a))));
+              else if (k.equals("fener")) try {
+                CameraManager c = (CameraManager)getSystemService(CAMERA_SERVICE);
+                c.setTorchMode(c.getCameraIdList()[0], !a.equals("kapat"));
+              } catch (Exception e) { js("yaz('Fener açılmadı')"); }
+            }); }
+          }
+          EOF
+          cp husnu_test.html app/src/main/assets/i.html
+      - name: Derle
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with: {name: Husnu-APK, path: app/build/outputs/apk/debug/app-debug.apk}
