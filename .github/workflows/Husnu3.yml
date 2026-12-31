@@ -1,0 +1,220 @@
+name: Husnu APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - name: Proje
+        run: |
+          mkdir -p app/src/main/java/com/husnu app/src/main/assets
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.husnu'
+            compileSdk 34
+            defaultConfig { applicationId 'com.husnu'; minSdk 28; targetSdk 34; versionCode 1; versionName '1' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.READ_PHONE_STATE"/>
+              <uses-permission android:name="android.permission.READ_CALL_LOG"/>
+              <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS"/>
+              <uses-permission android:name="android.permission.SEND_SMS"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <queries>
+              <intent><action android:name="android.speech.RecognitionService"/></intent>
+              <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+              <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+            </queries>
+            <application android:label="Hüsnü" android:theme="@android:style/Theme.Black.NoTitleBar">
+              <activity android:name=".Main" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+              <receiver android:name=".Arama" android:exported="true"><intent-filter><action android:name="android.intent.action.PHONE_STATE"/></intent-filter></receiver>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/husnu/Main.java <<'EOF'
+          package com.husnu;
+          import android.app.*; import android.content.*; import android.content.pm.*;
+          import android.os.*; import android.net.Uri; import android.speech.*; import android.speech.tts.*;
+          import android.media.MediaPlayer; import android.webkit.*; import android.hardware.camera2.CameraManager;
+          import java.io.*; import java.nio.file.Files; import java.util.*;
+          public class Main extends Activity {
+            ValueCallback<Uri[]> secim; WebView w; TextToSpeech tts; SpeechRecognizer sr; MediaPlayer mp;
+            void js(String s){ runOnUiThread(() -> w.evaluateJavascript(s, null)); }
+            public void onCreate(Bundle b){
+              super.onCreate(b);
+              w = new WebView(this); setContentView(w);
+              w.getSettings().setJavaScriptEnabled(true); w.getSettings().setDomStorageEnabled(true);
+              w.getSettings().setAllowUniversalAccessFromFileURLs(true);
+              w.addJavascriptInterface(this, "A");
+              w.setWebChromeClient(new WebChromeClient(){
+                public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> c, FileChooserParams p){
+                  secim = c; startActivityForResult(p.createIntent().setType("*/*"), 2); return true; }
+              });
+              w.loadUrl("file:///android_asset/i.html");
+              requestPermissions(new String[]{"android.permission.RECORD_AUDIO","android.permission.READ_PHONE_STATE","android.permission.READ_CALL_LOG","android.permission.ANSWER_PHONE_CALLS","android.permission.SEND_SMS","android.permission.POST_NOTIFICATIONS"}, 1);
+              tts = new TextToSpeech(this, s -> { tts.setLanguage(new Locale("tr","TR")); tts.setPitch(0.55f); tts.setSpeechRate(1.0f); });
+              tts.setOnUtteranceProgressListener(new UtteranceProgressListener(){
+                public void onStart(String i){}
+                public void onError(String i){ js("bitti()"); }
+                public void onDone(String i){ runOnUiThread(() -> cal()); }
+              });
+            }
+            protected void onActivityResult(int q, int r, Intent d){
+              if (q == 2 && secim != null) { secim.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r, d)); secim = null; }
+            }
+            void cal(){
+              try {
+                File f = new File(getCacheDir(), "s.wav");
+                byte[] d = Files.readAllBytes(f.toPath());
+                int hz = (d[24]&255) | (d[25]&255)<<8 | (d[26]&255)<<16;
+                int step = hz / 20 * 2;
+                StringBuilder z = new StringBuilder("[");
+                for (int p = 44; p + step <= d.length; p += step) {
+                  double t = 0;
+                  for (int k = p; k < p + step; k += 2) { short v = (short)((d[k]&255) | d[k+1]<<8); t += (double)v*v; }
+                  z.append((int)Math.min(100, Math.sqrt(t/(step/2))/80)).append(',');
+                }
+                z.append("0]");
+                if (mp != null) mp.release();
+                mp = new MediaPlayer(); mp.setDataSource(f.getPath()); mp.prepare();
+                mp.setOnCompletionListener(m -> js("bitti()"));
+                mp.start(); js("konus(" + z + ")");
+              } catch (Exception e) { js("bitti()"); }
+            }
+            @JavascriptInterface public void soyle(String t, float ton){
+              tts.setPitch(ton);
+              tts.synthesizeToFile(t, new Bundle(), new File(getCacheDir(), "s.wav"), "h");
+            }
+            @JavascriptInterface public void arama(boolean b){ getSharedPreferences("h", 0).edit().putBoolean("acik", b).apply(); }
+            @JavascriptInterface public void dinle(){ runOnUiThread(() -> {
+              if (mp != null && mp.isPlaying()) mp.pause();
+              if (sr != null) sr.destroy();
+              sr = SpeechRecognizer.createSpeechRecognizer(this);
+              sr.setRecognitionListener(new RecognitionListener(){
+                public void onResults(Bundle r){
+                  ArrayList<String> l = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                  if (l != null && !l.isEmpty()) js("sor(" + org.json.JSONObject.quote(l.get(0)) + ")");
+                }
+                public void onError(int e){ js("yaz('Duyamadım, bir daha bas')"); }
+                public void onReadyForSpeech(Bundle p){ js("yaz('Dinliyorum...')"); }
+                public void onBeginningOfSpeech(){} public void onRmsChanged(float v){} public void onBufferReceived(byte[] x){}
+                public void onEndOfSpeech(){} public void onPartialResults(Bundle p){} public void onEvent(int a, Bundle p){}
+              });
+              sr.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, "free_form")
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR"));
+            }); }
+            void git(Intent i){ try { startActivity(i); } catch (Exception e) { js("yaz('Açamadım')"); } }
+            @JavascriptInterface public void komut(String k, String a){ runOnUiThread(() -> {
+              Locale tr = new Locale("tr","TR");
+              if (k.equals("uygulama")) {
+                PackageManager pm = getPackageManager();
+                for (ResolveInfo r : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0))
+                  if (r.loadLabel(pm).toString().toLowerCase(tr).contains(a.toLowerCase(tr))) { git(pm.getLaunchIntentForPackage(r.activityInfo.packageName)); return; }
+                js("yaz('Öyle uygulama yok')");
+              }
+              else if (k.equals("ara")) git(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(a))));
+              else if (k.equals("whatsapp")) git(new Intent(Intent.ACTION_SEND).setType("text/plain").setPackage("com.whatsapp").putExtra(Intent.EXTRA_TEXT, a));
+              else if (k.equals("internet")) git(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(a))));
+              else if (k.equals("fener")) try {
+                CameraManager c = (CameraManager)getSystemService(CAMERA_SERVICE);
+                c.setTorchMode(c.getCameraIdList()[0], !a.equals("kapat"));
+              } catch (Exception e) { js("yaz('Fener açılmadı')"); }
+            }); }
+          }
+          EOF
+          cat > app/src/main/java/com/husnu/Arama.java <<'EOF'
+          package com.husnu;
+          import android.app.*; import android.content.*; import android.media.AudioManager;
+          import android.telecom.TelecomManager; import android.telephony.*;
+          public class Arama extends BroadcastReceiver {
+            public void onReceive(Context c, Intent i){
+              String no = i.getStringExtra("incoming_number");
+              SharedPreferences p = c.getSharedPreferences("h", 0);
+              if (no == null || !p.getBoolean("acik", false) || !"RINGING".equals(i.getStringExtra("state"))) return;
+              if (((AudioManager)c.getSystemService(Context.AUDIO_SERVICE)).getRingerMode() == AudioManager.RINGER_MODE_NORMAL) return;
+              try {
+                ((TelecomManager)c.getSystemService(Context.TELECOM_SERVICE)).endCall();
+                if (System.currentTimeMillis() - p.getLong(no, 0) > 600000) {
+                  SmsManager s = SmsManager.getDefault();
+                  s.sendMultipartTextMessage(no, null, s.divideMessage("Merhaba, ben Emir Bey'in kişisel asistanıyım. Şu an müsait değil. Mesaj bırakmak isterseniz bu SMS'i yanıtlayın."), null, null);
+                  p.edit().putLong(no, System.currentTimeMillis()).apply();
+                }
+                NotificationManager m = c.getSystemService(NotificationManager.class);
+                NotificationChannel k = new NotificationChannel("a", "Aramalar", NotificationManager.IMPORTANCE_HIGH);
+                k.enableLights(true); m.createNotificationChannel(k);
+                m.notify(no.hashCode(), new Notification.Builder(c, "a").setSmallIcon(android.R.drawable.sym_call_missed)
+                  .setContentTitle("Emir Bey, cevapsız aramanız var").setContentText(no).setVisibility(Notification.VISIBILITY_PUBLIC).build());
+              } catch (Exception e) {}
+            }
+          }
+          EOF
+          cat > app/src/main/assets/i.html <<'EOF'
+          <!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hüsnü</title>
+          <style>body{margin:0;background:#05070b;color:#cfe;font:15px sans-serif;overflow:hidden;text-align:center}canvas{display:block}
+          #u{position:fixed;left:0;right:0;bottom:0;padding:10px}button,input,select,textarea{font-size:15px;padding:9px;border-radius:10px;border:0;background:#123a55;color:#fff;margin:3px}
+          #p{display:none;position:fixed;inset:0;background:#05070bf2;overflow:auto;padding:14px;text-align:left}#p>*:not(button){display:block;width:94%}</style>
+          <div id="u"><div id="t">Yaz ya da bas konuş lan</div><input id="yazi" placeholder="Mesaj" size="16"><button id="gonder">➤</button><button id="mik">🎤</button><button id="ac">⚙️</button></div>
+          <canvas id="cv"></canvas><div id="p">API yeri<select id="yer"></select>API anahtarı<input id="key" type="password">Model<input id="model">Sessizdeyken aramayı reddet ve SMS at<input type="checkbox" id="sessiz">Bilmesi gerekenler<textarea id="bilgi" rows="4"></textarea><button id="kapat">Kaydet</button><button id="dene">Ses + sinir testi</button></div>
+          <script>
+          const $=i=>document.getElementById(i);
+          const al=k=>{try{return localStorage['h_'+k]}catch(e){}},koy=(k,v)=>{try{localStorage['h_'+k]=v}catch(e){}};
+          const YER={Groq:['https://api.groq.com/openai/v1/chat/completions','openai/gpt-oss-120b'],OpenRouter:['https://openrouter.ai/api/v1/chat/completions','openai/gpt-oss-20b:free'],Gemini:['https://generativelanguage.googleapis.com/v1beta/openai/chat/completions','gemini-flash-latest'],Cerebras:['https://api.cerebras.ai/v1/chat/completions','gpt-oss-120b'],Mistral:['https://api.mistral.ai/v1/chat/completions','mistral-small-latest']};
+          for(const k in YER)yer.add(new Option(k));
+          yer.value=al('yer')||'Groq';
+          const yukle=()=>{key.value=al('key'+yer.value)||'';model.value=al('model'+yer.value)||YER[yer.value][1]};yukle();yer.onchange=yukle;
+          bilgi.value=al('bilgi')||(()=>{try{return localStorage.bilgi||''}catch(e){return ''}})();ton.value=al('ton')||.4;sessiz.checked=al('sessiz')=='1';
+          ac.onclick=()=>p.style.display='block';
+          kapat.onclick=()=>{koy('yer',yer.value);koy('key'+yer.value,key.value.trim());koy('model'+yer.value,model.value.trim());koy('bilgi',bilgi.value);koy('ton',ton.value);koy('sessiz',sessiz.checked?'1':'0');if(window.A)A.arama(sessiz.checked);p.style.display='none'};
+          const yaz=s=>t.textContent=s;let konusuyor=0,kizgin=0,vur=0,gecmis=[];
+          let zarf=null,bas=0;function konus(z){zarf=z;bas=performance.now();konusuyor=1}function bitti(){zarf=null;konusuyor=0}
+          function soyle(s){if(window.A){A.soyle(s,+ton.value);return}speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(s);u.lang='tr-TR';u.pitch=+ton.value;u.onstart=()=>konusuyor=1;u.onend=u.onerror=()=>konusuyor=0;u.onboundary=()=>vur=1;speechSynthesis.speak(u)}
+          dene.onclick=()=>{p.style.display='none';kizgin=1;soyle('Ne bakıyorsun lan, ben Hüsnü. Sinirlendirme beni.')};
+          function yerel(s){if(!window.A)return 0;const k=s.toLocaleLowerCase('tr').replace(/[.!?]/g,'').trim();let m;
+           if(m=s.match(/^(öğren|aklında tut)[ :,]+(.+)/i)){bilgi.value+='\n'+m[2];koy('bilgi',bilgi.value);yaz('Kafaya yazdım');soyle('Tamam ulan, kafaya yazdım.')}
+           else if(/^(feneri?|ışığı) (aç|kapat|yak|söndür)$/.test(k)){A.komut('fener',/kapat|söndür/.test(k)?'kapat':'ac');yaz('Oldu')}
+           else if(m=k.match(/^(.+?)(['’]?[yn]?[ıiuü])? aç$/)){yaz('Açıyorum');A.komut('uygulama',m[1])}
+           else if(m=k.match(/^(.+?) (arat|internette ara)$/)){yaz('Arıyorum');A.komut('internet',m[1])}
+           else return 0;return 1}
+          async function sor(s){if(!s||yerel(s))return;if(!key.value){yaz('Önce ayarlardan anahtar gir');return}yaz('Düşünüyorum...');gecmis.push({role:'user',content:s});gecmis=gecmis.slice(-4);
+           try{const iste=md=>fetch(YER[yer.value][0],{method:'POST',headers:{Authorization:'Bearer '+key.value.trim(),'Content-Type':'application/json'},body:JSON.stringify({...(md.includes('gpt-oss')&&yer.value=='Groq'?{reasoning_effort:'low'}:{}),model:md,messages:[{role:'system',content:'Sen Hüsnü\'sün: ağzı bozuk, dalgacı Türk asistan. Hafif küfür serbest; din, ırk, aileye küfür yok. Kısa konuş. Sadece JSON: {"cevap":"","sinir":0-1,"komut":"yok|uygulama|ara|whatsapp|internet|fener","arg":""}. ara: numara. whatsapp: mesaj. fener: ac|kapat. Bildiklerin: '+bilgi.value.slice(-2000)},...gecmis]})});
+            const ana=model.value.trim();let r=await iste(ana);if(r.status==429&&yer.value=='Groq')r=await iste(ana=='openai/gpt-oss-20b'?'openai/gpt-oss-120b':'openai/gpt-oss-20b');
+            if(!r.ok)throw Error(r.status==429?'Limit doldu':'API hatası '+r.status);const x=(await r.json()).choices[0].message.content;let c;try{c=JSON.parse(x.match(/\{[\s\S]*\}/)[0])}catch(e){c={cevap:x}}
+            gecmis.push({role:'assistant',content:x});kizgin=+c.sinir||0;yaz(c.cevap);soyle(c.cevap);if(window.A&&c.komut&&c.komut!='yok')setTimeout(()=>A.komut(c.komut,c.arg||''),2500)}catch(e){gecmis.pop();yaz(e.message)}}
+          gonder.onclick=()=>{sor(yazi.value);yazi.value=''};
+          mik.onclick=()=>{if(window.A)return A.dinle();const Q=window.SpeechRecognition||window.webkitSpeechRecognition;if(!Q)return yaz('Bu tarayıcıda mikrofon yok, yaz');const q=new Q();q.lang='tr-TR';q.onresult=e=>sor(e.results[0][0].transcript);q.onerror=()=>yaz('Mikrofon olmadı, yaz');speechSynthesis.cancel();konusuyor=0;yaz('Dinliyorum...');q.start()};
+          const g=cv.getContext('2d'),W=cv.width=innerWidth,H=cv.height=innerHeight;
+          const N=Array.from({length:260},(_,i)=>{const y=1-i/129.5,r=Math.sqrt(Math.max(0,1-y*y)),f=i*2.4;return[Math.cos(f)*r,y,Math.sin(f)*r]});
+          let a=0;
+          (function ciz(n=0){requestAnimationFrame(ciz);
+           const h=zarf?(zarf[Math.floor((n-bas)/50)]||0)/100:konusuyor?.3+.4*Math.abs(Math.sin(n/90)):0;a+=(h-a)*.35;
+           const x=W/2,y=H*.43,R=Math.min(W,H)*.27*(1+a*.18),t=n/1000,renk=kizgin>.5?'255,60,40':'40,200,255';
+           g.clearRect(0,0,W,H);
+           const gr=g.createRadialGradient(x,y,0,x,y,R);gr.addColorStop(0,`rgba(${renk},${.5+a*.5})`);gr.addColorStop(.6,`rgba(${renk},.06)`);gr.addColorStop(1,`rgba(${renk},0)`);
+           g.fillStyle=gr;g.beginPath();g.arc(x,y,R,0,7);g.fill();
+           for(const[px,py,pz]of N){const c=Math.cos(t*.5),s=Math.sin(t*.5),X=px*c+pz*s,Z=pz*c-px*s,d=1+a*.3*Math.sin(py*9+t*12);
+            g.fillStyle=`rgba(${renk},${.3+.35*(Z+1)})`;g.fillRect(x+X*R*.75*d,y+py*R*.75*d,2.5,2.5)}
+           g.strokeStyle=`rgba(${renk},.8)`;
+           [1,1.13,1.28].forEach((k,i)=>{g.lineWidth=i==1?6:1.5;const b=t*(i%2?-1:1)*(.6+kizgin*3+a*2)+i*2;for(let j=0;j<3;j++){g.beginPath();g.arc(x,y,R*k,b+j*2.09,b+j*2.09+1.3);g.stroke()}});
+           kizgin*=.997})();
+          </script>
+          EOF
+      - name: Derle
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with: {name: Husnu-APK, path: app/build/outputs/apk/debug/app-debug.apk}
